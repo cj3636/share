@@ -187,18 +187,18 @@
             } catch (err) {}
         });
 
-        //     drop.on('totaluploadprogress', function(progress) {
-        //         console.log(progress);
-        //         // 9.03 pixels per #
-        //         try {
-        //             var width = document.getElementById('preview').offsetWidth - 60;
-        //         var repeatTimes = Math.round(width / 9.03 * progress / 100);
-        //         document.getElementById("preview").innerHTML = `${Name} (${humanFileSize(filesize)})
-        // <p>${"#".repeat(repeatTimes)} ${Math.round(progress)}%</p>`;
+            drop.on('totaluploadprogress', function(progress) {
+                console.log(progress);
+                // 9.03 pixels per #
+                try {
+                    var width = document.getElementById('preview').offsetWidth - 60;
+                var repeatTimes = Math.round(width / 9.03 * progress / 100);
+                document.getElementById("preview").innerHTML = `${Name} (${humanFileSize(filesize)})
+        <p>${"#".repeat(repeatTimes)} ${Math.round(progress)}%</p>`;
 
-        //         }catch(err) {}
+                }catch(err) {}
 
-        //     });
+            });
 
         drop.on('success', function(file, response) {
             console.log("success");
@@ -232,7 +232,7 @@
     })(Dropzone);
     </script>
     {{end}}
-    <!-- <script src="/static/clipboard.min.js"></script> -->
+    <script src="/static/clipboard.min.js"></script>
     <script>
     function myFunction() {
         // Get the snackbar DIV

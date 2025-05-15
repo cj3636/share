@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"crypto/md5"
 	"embed"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
@@ -60,12 +61,13 @@ var uploadsInProgress map[string]int
 var uploadsFileNames map[string]string
 var uploadsHashLock sync.Mutex
 var uploadsHash map[string]string
+var uploadSecret string
 
 // global tepmlate
 var indexTemplate *template.Template
 
 func main() {
-	// flag ariables
+	// flag variables
 	flag.StringVar(&c.ContentDirectory, "data", "data", "data directory")
 	flag.StringVar(&c.PublicURL, "public", "", "public URL to use")
 	flag.StringVar(&c.Port, "port", "8222", "port to use")
@@ -73,6 +75,8 @@ func main() {
 	flag.Int64Var(&c.MaxBytesPerFile, "max-file", 100000000, "max bytes per file")
 	flag.Int64Var(&c.MaxBytesTotal, "max-total", 10000000000, "max bytes total")
 	flag.Float64Var(&c.MinutesPerGigabyte, "min-per-gig", 30, "number of minutes per gigabyte to scale auto-deletion")
+	flag.StringVar(&uploadSecret, "upload-secret", "", "Secret required to upload files")
+
 	flag.Parse()
 
 	// set a random seed for random activities
@@ -306,6 +310,32 @@ func (p *Page) handlePost(w http.ResponseWriter, r *http.Request) (err error) {
 	chunkNum, _ := strconv.Atoi(r.FormValue("dzchunkindex"))
 	chunkNum++
 	totalChunks, _ := strconv.Atoi(r.FormValue("dztotalchunkcount"))
+	if totalChunks == 0 {
+		// Assume single upload (non-chunked)
+		temp, err := ioutil.TempFile(c.ContentDirectory, "sharetemp")
+		if err != nil {
+			log.Error(err)
+			return err
+		}
+		defer temp.Close()
+
+		gz := gzip.NewWriter(temp)
+		_, err = CopyMax(gz, file, c.MaxBytesPerFile)
+		gz.Close()
+		if err != nil {
+			log.Error(err)
+			return err
+		}
+
+		fname, err = copyToContentDirectory(fname, temp.Name(), handler.Size)
+		if err != nil {
+			log.Error(err)
+			return err
+		}
+		jsonResponse(w, http.StatusCreated, map[string]string{"id": fname})
+		return nil
+	}
+
 	chunkSize, _ := strconv.Atoi(r.FormValue("dzchunksize"))
 	if int64(totalChunks)*int64(chunkSize) > c.MaxBytesPerFile {
 		err = fmt.Errorf("Upload exceeds max file size: %s.", c.MaxBytesPerFileHuman)
@@ -546,24 +576,35 @@ func handle(w http.ResponseWriter, r *http.Request) (err error) {
 	// get user agent information
 	p.UserAgent = uasurfer.Parse(r.Header.Get("User-Agent"))
 
-	// TODO: allow authorizatoin
-	// // get authorization informaiton
-	// auth := strings.SplitN(r.Header.Get("Authorization"), " ", 2)
-	// if len(auth) > 0 && auth[0] == "Basic" {
-	// 	log.Info(auth)
-	// 	payload, _ := base64.StdEncoding.DecodeString(auth[1])
-	// 	pair := strings.SplitN(string(payload), ":", 2)
-	// 	log.Debug(pair)
-	// }
+	//TODO: allow authorizatoin
+	// get authorization informaiton
+	auth := strings.SplitN(r.Header.Get("Authorization"), " ", 2)
+	if len(auth) > 0 && auth[0] == "Basic" {
+		log.Info(auth)
+		payload, _ := base64.StdEncoding.DecodeString(auth[1])
+		pair := strings.SplitN(string(payload), ":", 2)
+		log.Debug(pair)
+	}
 
-	if r.Method == "PUT" {
-		// PUT file
-		// this is called from curl/wget upload
-		return p.handlePut(w, r)
-	} else if r.Method == "POST" {
-		// POST file
-		// this is called from browser upload
-		return p.handlePost(w, r)
+	if r.Method == "PUT" || r.Method == "POST" {
+		// Check for upload secret
+		provided := r.Header.Get("Authorization")
+		if strings.HasPrefix(provided, "Bearer ") {
+			provided = strings.TrimPrefix(provided, "Bearer ")
+		} else {
+			provided = r.URL.Query().Get("token")
+		}
+
+		if uploadSecret != "" && provided != uploadSecret {
+			jsonResponse(w, http.StatusUnauthorized, map[string]string{"message": "unauthorized"})
+			return nil
+		}
+
+		if r.Method == "PUT" {
+			return p.handlePut(w, r)
+		} else {
+			return p.handlePost(w, r)
+		}
 	} else if r.Method == "GET" {
 		if strings.HasPrefix(r.URL.Path, "/1/") {
 			// GET /1/ID/<filename> will show the raw data
@@ -654,8 +695,7 @@ func copyToContentDirectory(fname string, tempFname string, originalSize int64) 
 
 	hash, _ := Filemd5Sum(tempFname)
 	// id := strings.ToLower(base32.StdEncoding.EncodeToString([]byte(hash)))[:8]
-	id := RandomName(hash)
-	// id := WordHash(hash)
+	id := RandomName(hash, 1, 3)
 	if _, err = os.Stat(path.Join(c.ContentDirectory, id)); !os.IsNotExist(err) {
 		err = os.RemoveAll(path.Join(c.ContentDirectory, id))
 		if err != nil {
