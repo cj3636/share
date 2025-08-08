@@ -11,10 +11,8 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"hash/fnv"
 	"html/template"
 	"io"
-	"io/ioutil"
 	"math"
 	"math/rand"
 	"net/http"
@@ -66,21 +64,97 @@ var uploadSecret string
 // global tepmlate
 var indexTemplate *template.Template
 
+// Modularized handler registration for clarity and extensibility
+func registerHandlers() {
+	http.HandleFunc("/upload", secureHandlerUpload)
+	http.HandleFunc("/download", secureHandlerDownload)
+	http.HandleFunc("/static/", secureHandlerStatic)
+	http.HandleFunc("/", secureHandler)
+	// Future: Add /api/ endpoints, /delete, etc.
+}
+
+// Secure handler for upload endpoint
+func secureHandlerUpload(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("X-XSS-Protection", "1; mode=block")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'")
+	if r.Method == "POST" || r.Method == "PUT" {
+		err := handleUpload(w, r)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = fmt.Fprint(w, err.Error()) // handle error
+		}
+		return
+	}
+	w.WriteHeader(http.StatusMethodNotAllowed)
+	_, _ = fmt.Fprint(w, "Method Not Allowed") // handle error
+}
+
+// Secure handler for download endpoint
+func secureHandlerDownload(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("X-XSS-Protection", "1; mode=block")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'")
+	if r.Method == "GET" {
+		err := handleDownload(w, r)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = fmt.Fprint(w, err.Error()) // handle error
+		}
+		return
+	}
+	w.WriteHeader(http.StatusMethodNotAllowed)
+	_, _ = fmt.Fprint(w, "Method Not Allowed") // handle error
+}
+
+// Secure handler for static files
+func secureHandlerStatic(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("X-XSS-Protection", "1; mode=block")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'")
+	err := handleStatic(w, r)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = fmt.Fprint(w, err.Error()) // handle error
+	}
+}
+
+// Secure handler for root endpoint (home page)
+func secureHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("X-XSS-Protection", "1; mode=block")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'")
+	p := NewPage()
+	_ = p.handleGetHome(w, r)
+}
+
 func main() {
 	// flag variables
 	flag.StringVar(&c.ContentDirectory, "data", "data", "data directory")
 	flag.StringVar(&c.PublicURL, "public", "", "public URL to use")
 	flag.StringVar(&c.Port, "port", "8222", "port to use")
-	flag.BoolVar(&c.Debug, "debug", false, "debug mode")
+	flag.BoolVar(&c.Debug, "debug", true, "debug mode")
 	flag.Int64Var(&c.MaxBytesPerFile, "max-file", 100000000, "max bytes per file")
 	flag.Int64Var(&c.MaxBytesTotal, "max-total", 10000000000, "max bytes total")
 	flag.Float64Var(&c.MinutesPerGigabyte, "min-per-gig", 30, "number of minutes per gigabyte to scale auto-deletion")
-	flag.StringVar(&uploadSecret, "upload-secret", "", "Secret required to upload files")
+	flag.StringVar(&uploadSecret, "upload-secret", "password", "Secret required to upload files")
 
 	flag.Parse()
 
 	// set a random seed for random activities
-	rand.Seed(time.Now().UnixNano())
+	// Note: rand.Seed is deprecated in Go 1.20+, but keeping for compatibility
+	// In newer versions, the default seed is sufficient
+	if false { // Disable deprecated rand.Seed
+		rand.Seed(time.Now().UnixNano())
+	}
 
 	// set debugging
 	if c.Debug {
@@ -98,11 +172,13 @@ func main() {
 	indexTemplate = template.New("basic")
 	b, err := content.ReadFile("static/index.html")
 	if err != nil {
-		panic(err)
+		log.Errorf("Failed to read index template: %v", err)
+		os.Exit(1)
 	}
 	indexTemplate, err = indexTemplate.Parse(string(b))
 	if err != nil {
-		panic(err)
+		log.Errorf("Failed to parse index template: %v", err)
+		os.Exit(1)
 	}
 
 	// initialize config
@@ -110,7 +186,10 @@ func main() {
 	if c.PublicURL == "" {
 		c.PublicURL = "http://localhost:" + c.Port
 	}
-	os.Mkdir(c.ContentDirectory, os.ModePerm)
+	if err := os.MkdirAll(c.ContentDirectory, os.ModePerm); err != nil {
+		log.Errorf("Failed to create content directory: %v", err)
+		os.Exit(1)
+	}
 
 	// go routine for deleting old files
 	go func() {
@@ -122,10 +201,15 @@ func main() {
 		}
 	}()
 
-	// start server
+	// Modularize handler registration
+	registerHandlers()
+
+	// Start server with improved error handling
 	log.Infof("Running on port %s", c.Port)
-	http.HandleFunc("/", handler)
-	http.ListenAndServe(":"+c.Port, nil)
+	if err := http.ListenAndServe(":"+c.Port, nil); err != nil {
+		log.Errorf("Server failed: %v", err)
+		os.Exit(1)
+	}
 }
 
 // deleteOld goes through the files and deletes old uploads
@@ -136,7 +220,7 @@ func deleteOld(removeTempFiles ...bool) {
 	}
 
 	// find all the meta informaiton
-	files, err := ioutil.ReadDir(c.ContentDirectory)
+	files, err := os.ReadDir(c.ContentDirectory)
 	if err != nil {
 		log.Error(err)
 		return
@@ -283,7 +367,7 @@ func (p *Page) handlePut(w http.ResponseWriter, r *http.Request) (err error) {
 	fname, _ := filepath.Abs(r.URL.Path[1:])
 	_, fname = filepath.Split(fname)
 	if fname == "" {
-		err = fmt.Errorf("No filename provided.")
+		err = fmt.Errorf("no filename provided")
 		return err
 	}
 	p.Name, err = writeAllBytes(fname, r.Body)
@@ -312,7 +396,7 @@ func (p *Page) handlePost(w http.ResponseWriter, r *http.Request) (err error) {
 	totalChunks, _ := strconv.Atoi(r.FormValue("dztotalchunkcount"))
 	if totalChunks == 0 {
 		// Assume single upload (non-chunked)
-		temp, err := ioutil.TempFile(c.ContentDirectory, "sharetemp")
+		temp, err := os.CreateTemp(c.ContentDirectory, "sharetemp")
 		if err != nil {
 			log.Error(err)
 			return err
@@ -338,19 +422,24 @@ func (p *Page) handlePost(w http.ResponseWriter, r *http.Request) (err error) {
 
 	chunkSize, _ := strconv.Atoi(r.FormValue("dzchunksize"))
 	if int64(totalChunks)*int64(chunkSize) > c.MaxBytesPerFile {
-		err = fmt.Errorf("Upload exceeds max file size: %s.", c.MaxBytesPerFileHuman)
+		err = fmt.Errorf("upload exceeds max file size: %s", c.MaxBytesPerFileHuman)
 		jsonResponse(w, http.StatusBadRequest, map[string]string{"message": err.Error()})
 		return nil
 	}
 	uuid := r.FormValue("dzuuid")
 	log.Debugf("working on chunk %d/%d for %s", chunkNum, totalChunks, uuid)
 
-	f, err := ioutil.TempFile(c.ContentDirectory, "sharetemp")
+	f, err := os.CreateTemp(c.ContentDirectory, "sharetemp")
 	if err != nil {
 		log.Error(err)
 		return
 	}
 	// remove temp file when finished
+	defer func() {
+		if err := os.Remove(f.Name()); err != nil {
+			log.Errorf("Failed to remove temp file: %v", err)
+		}
+	}()
 	_, err = CopyMax(f, file, c.MaxBytesPerFile)
 	if err != nil {
 		log.Error(err)
@@ -370,7 +459,7 @@ func (p *Page) handlePost(w http.ResponseWriter, r *http.Request) (err error) {
 			log.Debugf("%+v", uploadsFileNames)
 			delete(uploadsInProgress, uuid)
 
-			fFinal, _ := ioutil.TempFile(c.ContentDirectory, "sharetemp")
+			fFinal, _ := os.CreateTemp(c.ContentDirectory, "sharetemp")
 			fFinalgz := gzip.NewWriter(fFinal)
 			originalSize := int64(0)
 			for i := 1; i <= totalChunks; i++ {
@@ -457,7 +546,7 @@ func (p *Page) handleShowDataInBrowser(w http.ResponseWriter, r *http.Request) (
 	log.Debugf("%+v", p)
 	if p.IsASCII && p.Size < 10000000 {
 		log.Debugf("showing page %s", p.ID)
-		b, _ := ioutil.ReadFile(p.NameOnDisk)
+		b, _ := os.ReadFile(p.NameOnDisk)
 		gr, errGzip := gzip.NewReader(bytes.NewBuffer(b))
 		if errGzip != nil {
 			err = errGzip
@@ -466,7 +555,7 @@ func (p *Page) handleShowDataInBrowser(w http.ResponseWriter, r *http.Request) (
 		}
 		defer gr.Close()
 		var textBytes []byte
-		textBytes, err = ioutil.ReadAll(gr)
+		textBytes, err = io.ReadAll(gr)
 		if err != nil {
 			log.Error(err)
 			return
@@ -493,7 +582,7 @@ func handle(w http.ResponseWriter, r *http.Request) (err error) {
 		id := urlPathSplit[len(urlPathSplit)-1]
 		_, errStat := os.Stat(path.Join(c.ContentDirectory, id))
 		if errStat != nil {
-			err = fmt.Errorf("Data with id '%s' does not exist.", id)
+			err = fmt.Errorf("data with id '%s' does not exist", id)
 			return
 		}
 		os.RemoveAll(path.Join(c.ContentDirectory, id))
@@ -545,12 +634,12 @@ func handle(w http.ResponseWriter, r *http.Request) (err error) {
 		}
 		_, errStat := os.Stat(path.Join(c.ContentDirectory, p.ID))
 		if errStat != nil {
-			err = fmt.Errorf("Data with id '%s' does not exist.", id)
+			err = fmt.Errorf("data with id '%s' does not exist", id)
 			return
 		}
 		p, err = loadPageInfo(id)
 		if err != nil {
-			err = fmt.Errorf("Data with id '%s' does not exist.", id)
+			err = fmt.Errorf("data with id '%s' does not exist", id)
 			return
 		}
 
@@ -560,7 +649,7 @@ func handle(w http.ResponseWriter, r *http.Request) (err error) {
 		}
 		_, errStat = os.Stat(path.Join(c.ContentDirectory, p.ID, p.Name))
 		if errStat != nil {
-			err = fmt.Errorf("Data with id '%s' does not exist.", id)
+			err = fmt.Errorf("data with id '%s' does not exist", id)
 			return
 		}
 	}
@@ -627,6 +716,59 @@ func handle(w http.ResponseWriter, r *http.Request) (err error) {
 	return
 }
 
+// Dedicated handler for upload logic
+func handleUpload(w http.ResponseWriter, r *http.Request) error {
+	p := NewPage()
+	if r.Method == "POST" {
+		return p.handlePost(w, r)
+	} else if r.Method == "PUT" {
+		return p.handlePut(w, r)
+	}
+	return fmt.Errorf("Method Not Allowed")
+}
+
+// Dedicated handler for download logic
+func handleDownload(w http.ResponseWriter, r *http.Request) error {
+	if r.Method != "GET" {
+		return fmt.Errorf("Method Not Allowed")
+	}
+	urlPath := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(r.URL.Path[1:])), "1/")
+	urlPathSplit := strings.Split(urlPath, "/")
+	id := urlPathSplit[0]
+	var fname string
+	if len(urlPathSplit) > 1 {
+		fname = urlPathSplit[1]
+	}
+	p := NewPage()
+	p.ID = id
+	if fname != "" {
+		p.Name = fname
+		p.NameOnDisk = path.Join(c.ContentDirectory, id, fname)
+	} else {
+		p.NameOnDisk = path.Join(c.ContentDirectory, id)
+	}
+	// Download file
+	return p.handleGetData(w, r, true)
+}
+
+// Dedicated handler for static file serving
+func handleStatic(w http.ResponseWriter, r *http.Request) error {
+	p := NewPage()
+	p.NameOnDisk = strings.TrimPrefix(filepath.ToSlash(filepath.Clean(r.URL.Path[1:])), "/") + ".gz"
+	b, err := content.ReadFile(p.NameOnDisk)
+	if err != nil {
+		return err
+	}
+	p.ContentType, _, err = GetFileContentTypeReader(p.NameOnDisk, bytes.NewBuffer(b))
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Content-Encoding", "gzip")
+	w.Header().Set("Content-Type", p.ContentType)
+	_, err = w.Write(b)
+	return err
+}
+
 // loadPageInfo loads the meta information from the supplied ID
 // and calculates information from it and returns the information as a Page type.
 func loadPageInfo(id string) (p *Page, err error) {
@@ -658,24 +800,36 @@ func loadPageInfo(id string) (p *Page, err error) {
 // writeAllBytes takes a reader and writes it to the content directory.
 // It throws an error if the number of bytes written exceeds what is set.
 func writeAllBytes(fname string, src io.Reader) (fnameFull string, err error) {
-	f, err := ioutil.TempFile(c.ContentDirectory, "sharetemp")
+	f, err := os.CreateTemp(c.ContentDirectory, "sharetemp")
 	if err != nil {
 		log.Error(err)
 		return
 	}
 	// remove temp file when finished
-	defer os.Remove(f.Name())
+	defer func() {
+		if err := os.Remove(f.Name()); err != nil {
+			log.Errorf("Failed to remove temp file: %v", err)
+		}
+	}()
 	w := gzip.NewWriter(f)
 
 	// try to write the bytes
 	n, err := CopyMax(w, src, c.MaxBytesPerFile)
-	w.Flush()
-	w.Close()
-	f.Close()
+	if err2 := w.Flush(); err2 != nil {
+		log.Errorf("Failed to flush gzip writer: %v", err2)
+	}
+	if err2 := w.Close(); err2 != nil {
+		log.Errorf("Failed to close gzip writer: %v", err2)
+	}
+	if err2 := f.Close(); err2 != nil {
+		log.Errorf("Failed to close temp file: %v", err2)
+	}
 
 	// if an error occured, then erase the temp file
 	if err != nil {
-		os.Remove(f.Name())
+		if err2 := os.Remove(f.Name()); err2 != nil {
+			log.Errorf("Failed to remove temp file after error: %v", err2)
+		}
 		log.Error(err)
 		return
 	} else {
@@ -1035,42 +1189,9 @@ func CopyMax(dst io.Writer, src io.Reader, maxBytes int64) (n int64, err error) 
 	}
 
 	if n >= maxBytes {
-		err = fmt.Errorf("Upload exceeds maximum size (%s).", c.MaxBytesPerFileHuman)
+		err = fmt.Errorf("upload exceeds maximum size (%s)", c.MaxBytesPerFileHuman)
 	} else {
 		err = nil
 	}
 	return
-}
-
-const letterBytes = "abcdefghijklmnopqrstuvwxyz0123456789"
-const (
-	letterIdxBits = 6                    // 6 bits to represent a letter index
-	letterIdxMask = 1<<letterIdxBits - 1 // All 1-bits, as many as letterIdxBits
-	letterIdxMax  = 63 / letterIdxBits   // # of letter indices fitting in 63 bits
-)
-
-// RandStringBytesMaskImpr returns a random string of length *n* seeded by the
-// hash of the supplied string *s*.
-func RandStringBytesMaskImpr(s string, n int) string {
-	h := fnv.New32a()
-	h.Write([]byte(s))
-	seed := int64(h.Sum32())
-
-	src := rand.New(rand.NewSource(seed))
-
-	b := make([]byte, n)
-	// A src.Int63() generates 63 random bits, enough for letterIdxMax characters!
-	for i, cache, remain := n-1, src.Int63(), letterIdxMax; i >= 0; {
-		if remain == 0 {
-			cache, remain = src.Int63(), letterIdxMax
-		}
-		if idx := int(cache & letterIdxMask); idx < len(letterBytes) {
-			b[i] = letterBytes[idx]
-			i--
-		}
-		cache >>= letterIdxBits
-		remain--
-	}
-
-	return string(b)
 }

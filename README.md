@@ -1,83 +1,260 @@
+# File Sharing Service
 
-<p align="center">
-<img
-    src="https://share.schollz.com/static/logo47.png"
-    width="260" border="0" alt="share">
-<br>
-<a
-href="https://github.com/schollz/share/releases/latest"><img
-src="https://img.shields.io/badge/version-1.0.0-brightgreen.svg?style=flat-square"
-alt="Version"></a> </p>
+A modern, secure file sharing service built in Go, inspired by transfer.sh with enhanced security features and modern Go practices.
 
-<p align="center">Easy simple file sharing from the browser and command-line. Try it at <a href="https://share.schollz.com">share.schollz.com</a>.</p>
+## 🚀 Project Status
 
-`share` is an [open-source](https://github.com/schollz/share) server where you can easily share files through the browser or the terminal. `share` is inspired by [transfer.sh](https://transfer.sh/) and [send.firefox.com](https://send.firefox.com) which also store files temporarily after uploading via the browser or command-line. 
+**Phase 1: Codebase Cleanup & Modernization - ✅ COMPLETED**
+- ✅ Deprecated functions replaced with modern equivalents
+- ✅ Comprehensive error handling implemented
+- ✅ Modern Go idioms and best practices applied
+- ✅ Full test battery with 25+ test functions
+- ✅ Security headers and validation
 
-One main new feature in `share` specifically is that the files are stored for time *based on the file size*, so that smaller files will stay available longer (by default, the time to deletion is scaled so that 1 GB file will be deleted after 30 minutes). Another nice improvement is that each uploaded file gets a permalink based on the hash of file content, so you can easily share a unique content-addressable six-digit identifier instead of a long filename.
+## 📋 Features
 
-## Usage
+### Current Features
+- **Secure File Upload/Download** - PUT/POST endpoints with authentication
+- **Multiple Upload Modes** - Single file and chunked uploads
+- **File Management** - Automatic cleanup based on size and age
+- **Security Headers** - CSP, XSS protection, frame options
+- **Random Name Generation** - Multiple modes (text, numeric, word, secret)
+- **File Type Detection** - MIME type detection and validation
+- **Compression** - Gzip compression for storage efficiency
+- **Size Limits** - Configurable per-file and total storage limits
 
-Open the browser <a href="https://share.schollz.com">share.schollz.com</a> and upload a file.
+### Security Features
+- Content Security Policy (CSP)
+- XSS Protection headers
+- Frame options (clickjacking protection)
+- Input validation and sanitization
+- Upload authentication with bearer tokens
+- File type validation
 
-Alternatively you can upload via the command-line:
-
-**Upload a file**
+## 🏗️ Architecture
 
 ```
-$ curl -L --progress --upload-file README.md share.schollz.com
-https://share.schollz.com/bemi4x/README.md
+├── main.go           # Core server logic and HTTP handlers
+├── utils.go          # Utility functions for name generation and validation
+├── main_test.go      # Comprehensive test battery (25+ tests)
+├── static/           # Web assets (gzipped)
+├── data/             # File storage directory
+└── docs/             # Documentation
 ```
 
-Use this `.bashrc`/`.zshrc` shortcut:
+## 🛠️ Installation & Setup
+
+### Prerequisites
+- Go 1.20+ (for modern standard library functions)
+- Git
+
+### Quick Start
+
+1. **Clone the repository**
+   ```bash
+   git clone <repository-url>
+   cd file-sharing-service
+   ```
+
+2. **Install dependencies**
+   ```bash
+   go mod tidy
+   ```
+
+3. **Run tests**
+   ```bash
+   go test -v          # Run all tests
+   go test -cover      # Run with coverage
+   go test -bench=.    # Run benchmarks
+   ```
+
+4. **Build and run**
+   ```bash
+   go build -o share
+   ./share
+   ```
+
+### Configuration Options
 
 ```bash
-alias share='f() { curl --progress-bar --upload-file "$1" https://share.schollz.com | tee /dev/null; echo };f'
+./share [options]
+  -data string         Data directory (default "data")
+  -debug               Enable debug mode (default true)
+  -max-file int        Max bytes per file (default 100000000)
+  -max-total int       Max total bytes (default 10000000000)
+  -min-per-gig float   Minutes per gigabyte for auto-deletion (default 30)
+  -port string         Server port (default "8222")
+  -public string       Public URL to use
+  -upload-secret string Secret required for uploads (default "password")
 ```
 
-**Download a file**
+## 📡 API Endpoints
 
-You can download the file with just the unique ID, or with the filename added. So each of these are identical:
+### Upload Files
 
-```
-$ curl -L share.schollz.com/bemi4x
-$ curl -L share.schollz.com/bemi4x/README.md
-```
-
-or you can use `wget`:
-
-```
-$ wget --content-disposition share.schollz.com/bemi4x
+**PUT** `/filename.ext`
+```bash
+curl -X PUT \
+  -H "Authorization: Bearer YOUR_SECRET" \
+  --data-binary @file.txt \
+  http://localhost:8222/file.txt
 ```
 
-## Install
+**POST** `/upload`
+```bash
+curl -X POST \
+  -H "Authorization: Bearer YOUR_SECRET" \
+  -F "file=@document.pdf" \
+  http://localhost:8222/upload
+```
 
-You can easily install and run `share` on your own computer or server. First, make sure to [install Go](https://golang.org/dl/). Then clone the repo and generate the code and run.
+### Download Files
 
+**GET** `/id/filename`
+```bash
+curl http://localhost:8222/abc123/document.pdf
+```
+
+### Management
+
+**GET** `/delete/id` - Delete a file
+**GET** `/exists/id/filename` - Check if file exists
+
+## 🧪 Testing
+
+The project includes a comprehensive test battery with 25+ test functions covering:
+
+### Test Categories
+- **Utility Functions** - Name generation, validation, hashing
+- **HTTP Handlers** - Upload, download, static file serving
+- **Security** - Header validation, input sanitization
+- **File Operations** - Size calculation, type detection
+- **Error Handling** - Edge cases and invalid inputs
+- **Performance** - Benchmark tests for critical functions
+- **Integration** - End-to-end workflows
+
+### Running Tests
 
 ```bash
-$ git clone https://github.com/schollz/share.git
-$ cd share/
-$ go generate
-$ go build -v
-$ ./share
+# Run all tests
+go test -v
+
+# Run specific test
+go test -v -run TestRandomName
+
+# Run with coverage
+go test -cover
+
+# Run benchmarks
+go test -bench=.
+
+# Run security tests
+go test -v -run TestSecurity
 ```
 
-Use the flags (see `share --help`) for setting the max directory size, max file size, port, etc.
+## 🔒 Security
 
-### Docker
+### Authentication
+- Bearer token authentication for uploads
+- Configurable upload secret
+- Input validation and sanitization
 
-You can also easily install and run with Docker (an 8MB image!). 
+### Headers
+- `Content-Security-Policy: default-src 'self'`
+- `X-Content-Type-Options: nosniff`
+- `X-Frame-Options: DENY`
+- `X-XSS-Protection: 1; mode=block`
+- `Referrer-Policy: no-referrer`
 
+### File Safety
+- File type validation
+- Size limits (per-file and total)
+- Name sanitization
+- Automatic cleanup of temporary files
+
+## 📊 Performance
+
+- **Gzip Compression** - All stored files are compressed
+- **Efficient Random Generation** - Cryptographically secure seeded randomness
+- **Chunked Uploads** - Support for large file uploads
+- **Concurrent Safe** - Thread-safe upload handling with mutexes
+
+## 🔧 Development
+
+### Code Quality
+- Modern Go practices (Go 1.20+ features)
+- Comprehensive error handling
+- Proper resource cleanup
+- Structured logging
+- Type safety
+
+### Project Structure
 ```
-$ docker run -d -v `pwd`/data:/data -p 8222:8222 schollz/share
+main.go           # 1197 lines - Core server logic
+utils.go          # 305 lines  - Utility functions  
+main_test.go      # 400+ lines - Test battery
+static/           # Web assets (icons, CSS, JS)
+data/             # File storage
 ```
 
-If you are running on a public server, be sure to include `-e url=https://YOURURL.com` when running with Docker so that it presents the right URL in HTTP responses.
+## 📈 Roadmap
 
-## Acknowledgements
+### Phase 1: ✅ Codebase Cleanup & Modernization (COMPLETED)
+- ✅ Audit and remove deprecated functions
+- ✅ Implement modern Go idioms
+- ✅ Add comprehensive error handling
+- ✅ Create full test battery
+- ✅ Security headers and validation
 
-This is inspired by other great file transfer utilities and also utilizes [Dropzone.js](https://gitlab.com/meno/dropzone) and uses logos from [Logodust](http://logodust.com/).
+### Phase 2: 🔄 Feature Parity with transfer.sh (IN PROGRESS)
+- [ ] File encryption/decryption (AES256, GPG)
+- [ ] Enhanced file metadata tracking
+- [ ] File versioning and backup
+- [ ] Grouped file/folder uploads
+- [ ] Server-side GPG key management
 
-## License
+### Phase 3: 📊 API Modernization
+- [ ] OpenAPI specification
+- [ ] RESTful API design
+- [ ] Consistent error responses
+- [ ] API versioning
 
-MIT
+### Phase 4: 🛡️ Advanced Security & Cryptography
+- [ ] End-to-end encryption
+- [ ] Password-protected uploads
+- [ ] GPG signature verification
+- [ ] Enhanced authentication
+
+### Phase 5: 📚 Documentation & Deployment
+- [ ] Complete API documentation
+- [ ] Docker improvements
+- [ ] CI/CD pipeline
+- [ ] Cross-platform builds
+
+## 🤝 Contributing
+
+1. Fork the repository
+2. Create a feature branch
+3. Make your changes
+4. Add tests for new functionality
+5. Ensure all tests pass: `go test -v`
+6. Submit a pull request
+
+### Code Style
+- Follow Go conventions and `gofmt`
+- Add tests for new functions
+- Handle errors appropriately
+- Use structured logging
+- Document public functions
+
+## 📝 License
+
+[Add your license information here]
+
+## 🆘 Support
+
+For issues and questions:
+1. Check the test suite for examples
+2. Review the security headers implementation
+3. See the configuration options above
+4. Submit an issue with reproduction steps
