@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"compress/gzip"
 	"crypto/md5"
@@ -34,7 +33,7 @@ import (
 
 // content holds our static web server content.
 //
-//go:embed static/*
+//go:embed static/* static/assets/*
 var content embed.FS
 
 // global config
@@ -132,8 +131,8 @@ func secureHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-XSS-Protection", "1; mode=block")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Content-Security-Policy", "default-src 'self'")
-	p := NewPage()
-	_ = p.handleGetHome(w, r)
+	// Delegate to main router to preserve all previous routes
+	_ = handle(w, r)
 }
 
 func main() {
@@ -175,7 +174,31 @@ func main() {
 		log.Errorf("Failed to read index template: %v", err)
 		os.Exit(1)
 	}
-	indexTemplate, err = indexTemplate.Parse(string(b))
+	// Inject data-* attributes so React can read server-side values without inline scripts
+	placeholder := `<div id="root"></div>`
+	injected := `<div id="root"
+	 data-public-url="{{.Config.PublicURL}}"
+	 data-max-bytes-per-file="{{.Config.MaxBytesPerFile}}"
+	 data-max-bytes-per-file-human="{{.Config.MaxBytesPerFileHuman}}"
+	 data-minutes-per-gigabyte="{{.Config.MinutesPerGigabyte}}"
+	 data-id="{{.ID}}"
+	 data-name="{{.Name}}"
+	 data-link="{{.Link}}"
+	 data-size="{{.Size}}"
+	 data-size-human="{{.SizeHuman}}"
+	 data-content-type="{{.ContentType}}"
+	 data-modified="{{.Modified}}"
+	 data-modified-human="{{.ModifiedHuman}}"
+	 data-time-to-deletion-human="{{.TimeToDeletionHuman}}"
+	 data-is-image="{{.IsImage}}"
+	 data-is-text="{{.IsText}}"
+	 data-is-audio="{{.IsAudio}}"
+	 data-is-video="{{.IsVideo}}"
+	 data-is-ascii="{{.IsASCII}}"
+	 data-error="{{.Error}}"
+	></div>`
+	indexHTML := strings.Replace(string(b), placeholder, injected, 1)
+	indexTemplate, err = indexTemplate.Parse(indexHTML)
 	if err != nil {
 		log.Errorf("Failed to parse index template: %v", err)
 		os.Exit(1)
@@ -563,12 +586,18 @@ func (p *Page) handleShowDataInBrowser(w http.ResponseWriter, r *http.Request) (
 
 		p.Text = string(textBytes)
 	}
+	if indexTemplate == nil {
+		return fmt.Errorf("template not initialized")
+	}
 	indexTemplate.Execute(w, p)
 	return
 }
 
 func (p *Page) handleGetHome(w http.ResponseWriter, r *http.Request) (err error) {
 	// https://astaxie.gitbooks.io/build-web-application-with-golang/en/04.5.html
+	if indexTemplate == nil {
+		return fmt.Errorf("template not initialized")
+	}
 	return indexTemplate.Execute(w, p)
 }
 
@@ -603,25 +632,6 @@ func handle(w http.ResponseWriter, r *http.Request) (err error) {
 			jsonResponse(w, http.StatusOK, map[string]string{"exists": "yes", "id": id, "name": name})
 		}
 		return nil
-	} else if r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/static/") {
-		// GET /static/<file> will return the <file> if it exists
-		p.NameOnDisk = strings.TrimPrefix(filepath.ToSlash(filepath.Clean(r.URL.Path[1:])), "/") + ".gz"
-		var b []byte
-		b, err = content.ReadFile(p.NameOnDisk)
-		if err != nil {
-			log.Error(err)
-			return
-		}
-		p.ContentType, _, err = GetFileContentTypeReader(p.NameOnDisk, bytes.NewBuffer(b))
-		if err != nil {
-			log.Error(err)
-			return
-		}
-		log.Debugf("serving static file: %s (%s)", p.NameOnDisk, p.ContentType)
-		w.Header().Set("Content-Encoding", "gzip")
-		w.Header().Set("Content-Type", p.ContentType)
-		_, err = w.Write(b)
-		return
 	} else if r.Method == "GET" && len(r.URL.Path) > 1 {
 		// GET /<id> or /<id>/<filename> are the only other routes
 		urlPath := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(r.URL.Path[1:])), "1/")
@@ -753,20 +763,102 @@ func handleDownload(w http.ResponseWriter, r *http.Request) error {
 
 // Dedicated handler for static file serving
 func handleStatic(w http.ResponseWriter, r *http.Request) error {
-	p := NewPage()
-	p.NameOnDisk = strings.TrimPrefix(filepath.ToSlash(filepath.Clean(r.URL.Path[1:])), "/") + ".gz"
-	b, err := content.ReadFile(p.NameOnDisk)
-	if err != nil {
-		return err
+	// sanitize and build base path under embedded FS
+	reqPath := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(r.URL.Path)), "/")
+	if !strings.HasPrefix(reqPath, "static/") {
+		return fmt.Errorf("invalid static path")
 	}
-	p.ContentType, _, err = GetFileContentTypeReader(p.NameOnDisk, bytes.NewBuffer(b))
-	if err != nil {
-		return err
+	basePath := strings.TrimPrefix(reqPath, "static/")
+	fsPathBase := path.Join("static", basePath)
+
+	// Decide encoding based on Accept-Encoding and available files
+	accept := r.Header.Get("Accept-Encoding")
+	tryOrder := []struct {
+		ext string
+		enc string
+	}{
+		{ext: ".br", enc: "br"},
+		{ext: ".gz", enc: "gzip"},
+		{ext: "", enc: ""},
 	}
-	w.Header().Set("Content-Encoding", "gzip")
-	w.Header().Set("Content-Type", p.ContentType)
-	_, err = w.Write(b)
+
+	// helpers to check if encoding is acceptable
+	encAccepted := func(token string) bool {
+		return strings.Contains(accept, token)
+	}
+
+	var data []byte
+	var chosenEnc string
+	var chosenPath string
+	for _, opt := range tryOrder {
+		if opt.ext == ".br" && !encAccepted("br") {
+			continue
+		}
+		if opt.ext == ".gz" && !(encAccepted("gzip") || encAccepted("*")) {
+			continue
+		}
+		candidate := fsPathBase + opt.ext
+		b, err := content.ReadFile(candidate)
+		if err == nil {
+			data = b
+			chosenEnc = opt.enc
+			chosenPath = candidate
+			break
+		}
+	}
+	if data == nil {
+		return fmt.Errorf("static asset not found")
+	}
+
+	// Derive content type from original (uncompressed) extension
+	origPath := strings.TrimSuffix(chosenPath, ".gz")
+	origPath = strings.TrimSuffix(origPath, ".br")
+	ct := contentTypeFromExt(path.Ext(origPath))
+	w.Header().Set("Content-Type", ct)
+	if chosenEnc != "" {
+		w.Header().Set("Content-Encoding", chosenEnc)
+	}
+
+	// Caching: hashed assets immutable; index.html no-cache
+	if strings.HasSuffix(origPath, "/index.html") {
+		w.Header().Set("Cache-Control", "no-cache")
+	} else if strings.Contains(origPath, "/assets/") {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	} else {
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+	}
+
+	_, err := w.Write(data)
 	return err
+}
+
+func contentTypeFromExt(ext string) string {
+	switch strings.ToLower(ext) {
+	case ".html":
+		return "text/html; charset=utf-8"
+	case ".js":
+		return "application/javascript"
+	case ".css":
+		return "text/css; charset=utf-8"
+	case ".json":
+		return "application/json"
+	case ".svg":
+		return "image/svg+xml"
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".ico":
+		return "image/x-icon"
+	case ".xml":
+		return "application/xml"
+	case ".webmanifest", ".manifest":
+		return "application/manifest+json"
+	case ".txt":
+		return "text/plain; charset=utf-8"
+	default:
+		return "application/octet-stream"
+	}
 }
 
 // loadPageInfo loads the meta information from the supplied ID
@@ -805,12 +897,6 @@ func writeAllBytes(fname string, src io.Reader) (fnameFull string, err error) {
 		log.Error(err)
 		return
 	}
-	// remove temp file when finished
-	defer func() {
-		if err := os.Remove(f.Name()); err != nil {
-			log.Errorf("Failed to remove temp file: %v", err)
-		}
-	}()
 	w := gzip.NewWriter(f)
 
 	// try to write the bytes
@@ -827,9 +913,7 @@ func writeAllBytes(fname string, src io.Reader) (fnameFull string, err error) {
 
 	// if an error occured, then erase the temp file
 	if err != nil {
-		if err2 := os.Remove(f.Name()); err2 != nil {
-			log.Errorf("Failed to remove temp file after error: %v", err2)
-		}
+		_ = os.Remove(f.Name())
 		log.Error(err)
 		return
 	} else {
@@ -957,12 +1041,11 @@ func Filemd5Sum(pathToFile string) (result string, err error) {
 		return
 	}
 	defer file.Close()
-	hash := md5.New()
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		hash.Write(scanner.Bytes())
+	h := md5.New()
+	if _, err = io.Copy(h, file); err != nil {
+		return "", err
 	}
-	result = hex.EncodeToString(hash.Sum(nil))
+	result = hex.EncodeToString(h.Sum(nil))
 	return
 }
 

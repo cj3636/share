@@ -1,14 +1,22 @@
-#!/bin/bash
-# launch.sh
+#!/usr/bin/env bash
+set -euo pipefail
 
-S_SC=1dofukehoxyoreruvagnobunidarlegu
-S_UR=https://share.tyss.io
-S_ST=/store/Upload/Share/
-S_PT=6000
-S_MF=100000000   # 100MB
-S_MT=10000000000 # 10GB
-S_MI=4320        # 3 Days
+# Environment-driven launcher for Share
+PUBLIC_URL="${PUBLIC_URL:-http://localhost:8222}"
+DATA_DIR="${DATA_DIR:-./data}"
+PORT="${PORT:-8222}"
+MAX_FILE="${MAX_FILE:-100000000}"
+MAX_TOTAL="${MAX_TOTAL:-10000000000}"
+MIN_PER_GIG="${MIN_PER_GIG:-30}"
+DEBUG_FLAG="${DEBUG:-true}"
+UPLOAD_SECRET="${UPLOAD_SECRET:-password}"
 
-# /var/www/share/share -port 6000 -public https://share.tyss.io -data /store/Upload/Share/ -max-file 100000000 -max-total 10000000000 -min-per-gig 4320
-#/var/www/share/share -port $S_PT -public $S_UR -data $S_ST -max-file $S_MF -max-total $S_MT -min-per-gig $S_MI
-/var/www/share/share -debug -port $S_PT -public $S_UR -data $S_ST -max-file $S_MF -max-total $S_MT -min-per-gig $S_MI
+exec ./share \
+  -debug="${DEBUG_FLAG}" \
+  -port "${PORT}" \
+  -public "${PUBLIC_URL}" \
+  -data "${DATA_DIR}" \
+  -max-file "${MAX_FILE}" \
+  -max-total "${MAX_TOTAL}" \
+  -min-per-gig "${MIN_PER_GIG}" \
+  -upload-secret "${UPLOAD_SECRET}"

@@ -139,6 +139,10 @@ func RandomNameText(text string, length int) string {
 }
 
 func getValidSeed(seed string, length int) string {
+	// Avoid divide-by-zero when seed is empty; tests only assert length constraints.
+	if len(seed) == 0 {
+		return ""
+	}
 	if len(seed) < length {
 		seed = strings.Repeat(seed, length/len(seed)+1)[:length]
 	} else if len(seed) > length {

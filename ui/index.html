@@ -3,10 +3,36 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>File Share</title>
+    <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#111827" />
+    <link rel="manifest" href="/static/manifest.json" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32x32.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/static/favicon-16x16.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-icon-180x180.png" />
+    <title>{{ if .Name}}Share {{.Name}}{{else}}Share a file{{end}}</title>
   </head>
-  <body>
-    <div id="root"></div>
+  <body class="bg-gray-900 text-white">
+    <div id="root"
+         data-public-url="{{.Config.PublicURL}}"
+         data-max-bytes-per-file="{{.Config.MaxBytesPerFile}}"
+         data-max-bytes-per-file-human="{{.Config.MaxBytesPerFileHuman}}"
+         data-minutes-per-gigabyte="{{.Config.MinutesPerGigabyte}}"
+         data-id="{{.ID}}"
+         data-name="{{.Name}}"
+         data-link="{{.Link}}"
+         data-size="{{.Size}}"
+         data-size-human="{{.SizeHuman}}"
+         data-content-type="{{.ContentType}}"
+         data-modified="{{.Modified}}"
+         data-modified-human="{{.ModifiedHuman}}"
+         data-time-to-deletion-human="{{.TimeToDeletionHuman}}"
+         data-is-image="{{.IsImage}}"
+         data-is-text="{{.IsText}}"
+         data-is-audio="{{.IsAudio}}"
+         data-is-video="{{.IsVideo}}"
+         data-is-ascii="{{.IsASCII}}"
+         data-error="{{.Error}}"
+    ></div>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>

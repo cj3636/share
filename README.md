@@ -1,260 +1,217 @@
-# File Sharing Service
+# Share (Go + Vite)
 
-A modern, secure file sharing service built in Go, inspired by transfer.sh with enhanced security features and modern Go practices.
+A fast, minimalist file sharing service with a modern dark UI, built with Go and React (Vite + Tailwind). It supports single and chunked uploads, immutable hashed assets, and precompressed static delivery (Brotli/Gzip) with strong security headers.
 
-## 🚀 Project Status
+<p align="left">
+  <a href="#">
+    <img alt="Go" src="https://img.shields.io/badge/Go-1.22+-00ADD8?logo=go&logoColor=white" />
+  </a>
+  <a href="#">
+    <img alt="Vite" src="https://img.shields.io/badge/Vite-7.x-646CFF?logo=vite&logoColor=white" />
+  </a>
+  <a href="#">
+    <img alt="React" src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black" />
+  </a>
+  <a href="#">
+    <img alt="TailwindCSS" src="https://img.shields.io/badge/Tailwind-4.x-06B6D4?logo=tailwindcss&logoColor=white" />
+  </a>
+  <a href="#">
+    <img alt="License" src="https://img.shields.io/badge/license-TBD-lightgrey" />
+  </a>
+</p>
 
-**Phase 1: Codebase Cleanup & Modernization - ✅ COMPLETED**
-- ✅ Deprecated functions replaced with modern equivalents
-- ✅ Comprehensive error handling implemented
-- ✅ Modern Go idioms and best practices applied
-- ✅ Full test battery with 25+ test functions
-- ✅ Security headers and validation
+## Features
+- Chunked and single uploads, with size limits
+- Auto-cleanup based on size and time (minutes per gigabyte)
+- Dark, minimalist UI with drag-and-drop, progress bar, QR code, clipboard copy, previews
+- Immutable, hashed assets with precompression (.br, .gz) and content negotiation
+- Strong security headers, MIME detection, gzip storage
+- Embedded static files via Go 1.16+ `embed`
 
-## 📋 Features
+---
 
-### Current Features
-- **Secure File Upload/Download** - PUT/POST endpoints with authentication
-- **Multiple Upload Modes** - Single file and chunked uploads
-- **File Management** - Automatic cleanup based on size and age
-- **Security Headers** - CSP, XSS protection, frame options
-- **Random Name Generation** - Multiple modes (text, numeric, word, secret)
-- **File Type Detection** - MIME type detection and validation
-- **Compression** - Gzip compression for storage efficiency
-- **Size Limits** - Configurable per-file and total storage limits
-
-### Security Features
-- Content Security Policy (CSP)
-- XSS Protection headers
-- Frame options (clickjacking protection)
-- Input validation and sanitization
-- Upload authentication with bearer tokens
-- File type validation
-
-## 🏗️ Architecture
-
-```
-├── main.go           # Core server logic and HTTP handlers
-├── utils.go          # Utility functions for name generation and validation
-├── main_test.go      # Comprehensive test battery (25+ tests)
-├── static/           # Web assets (gzipped)
-├── data/             # File storage directory
-└── docs/             # Documentation
-```
-
-## 🛠️ Installation & Setup
+## Quickstart
 
 ### Prerequisites
-- Go 1.20+ (for modern standard library functions)
-- Git
+- Go 1.22+
+- Node 20+ (for UI builds)
 
-### Quick Start
+### Dev mode (Windows PowerShell 7)
+The workspace is configured so npm commands run from root by adding `--prefix ui`.
 
-1. **Clone the repository**
-   ```bash
-   git clone <repository-url>
-   cd file-sharing-service
-   ```
+```powershell
+# Install UI deps and build once
+npm ci --prefix ui
+npm run build --prefix ui
 
-2. **Install dependencies**
-   ```bash
-   go mod tidy
-   ```
+# Run Go tests
+go test -v ./...
 
-3. **Run tests**
-   ```bash
-   go test -v          # Run all tests
-   go test -cover      # Run with coverage
-   go test -bench=.    # Run benchmarks
-   ```
-
-4. **Build and run**
-   ```bash
-   go build -o share
-   ./share
-   ```
-
-### Configuration Options
-
-```bash
-./share [options]
-  -data string         Data directory (default "data")
-  -debug               Enable debug mode (default true)
-  -max-file int        Max bytes per file (default 100000000)
-  -max-total int       Max total bytes (default 10000000000)
-  -min-per-gig float   Minutes per gigabyte for auto-deletion (default 30)
-  -port string         Server port (default "8222")
-  -public string       Public URL to use
-  -upload-secret string Secret required for uploads (default "password")
+# Start the server
+go build -o share.exe .
+./share.exe -debug=true
+# Browse: http://localhost:8222/
 ```
 
-## 📡 API Endpoints
+### Dev mode (Vite dev server + Go API)
+Vite proxy forwards API calls to Go at :8222.
 
-### Upload Files
-
-**PUT** `/filename.ext`
 ```bash
+# Terminal A - Go API
+GOFLAGS= go run . -debug=true
+
+# Terminal B - Vite dev server
+npm ci --prefix ui
+npm run dev --prefix ui
+# Browse: http://localhost:5173/ (assets served by Vite)
+```
+
+### Production build
+```bash
+# Build UI, run tests, and produce binary
+./build.sh prod
+# or on Windows PowerShell
+bash ./build.sh prod
+
+# Run
+./share -public http://localhost:8222 -data ./data -port 8222 -upload-secret password
+```
+
+### Docker
+Multi-stage Dockerfile builds the UI and statically linked Go binary.
+
+```bash
+# Build image
+docker build -t share:latest .
+
+# Run container
+docker run --rm -p 8222:8222 \
+  -e PUBLIC_URL="http://localhost:8222" \
+  -e DATA_DIR="/data" \
+  -e UPLOAD_SECRET="password" \
+  -v $(pwd)/data:/data \
+  share:latest
+```
+
+---
+
+## Configuration
+Configurable via flags (CLI) or env (Docker). Defaults shown in parentheses.
+
+Flags:
+- `-public` string: Public URL to use ("http://localhost:8222")
+- `-data` string: Data directory ("data")
+- `-port` string: Port ("8222")
+- `-debug` bool: Debug logging (true)
+- `-max-file` int64: Max bytes per file (100000000)
+- `-max-total` int64: Max total bytes (10000000000)
+- `-min-per-gig` float64: Minutes per gigabyte for auto-deletion (30)
+- `-upload-secret` string: Upload bearer token ("password")
+
+Docker env:
+- `PUBLIC_URL`, `DATA_DIR`, `PORT`, `MAX_FILE`, `MAX_TOTAL`, `MIN_PER_GIG`, `DEBUG`, `UPLOAD_SECRET`
+
+---
+
+## API
+
+### Upload
+- PUT `/{filename}`
+- POST `/upload` (form-data, field: `file`)
+
+Examples:
+```bash
+# PUT
 curl -X PUT \
   -H "Authorization: Bearer YOUR_SECRET" \
   --data-binary @file.txt \
   http://localhost:8222/file.txt
-```
 
-**POST** `/upload`
-```bash
+# POST
 curl -X POST \
   -H "Authorization: Bearer YOUR_SECRET" \
   -F "file=@document.pdf" \
   http://localhost:8222/upload
 ```
 
-### Download Files
+### Download
+- GET `/{id}/{filename}` (HTML detail page with preview)
+- GET `/1/{id}/{filename}` (raw content)
 
-**GET** `/id/filename`
-```bash
-curl http://localhost:8222/abc123/document.pdf
-```
+### Utility
+- GET `/delete/{id}` — delete by ID
+- GET `/exists/{id}/{filename}` — JSON exists check
 
-### Management
+---
 
-**GET** `/delete/id` - Delete a file
-**GET** `/exists/id/filename` - Check if file exists
+## UI Development
+- Tech: React 19, Vite 7, Tailwind v4
+- Tailwind entry: `ui/src/index.css` with `@import "tailwindcss";`
+- Vite base path `/static/`; build outputs to `static/` (embedded by Go)
+- Precompression: Brotli (.br) and Gzip (.gz) for assets
+- Dev server: `vite.config.js` proxies `/upload`, `/download`, `/exists` to `http://localhost:8222`
 
-## 🧪 Testing
+---
 
-The project includes a comprehensive test battery with 25+ test functions covering:
+## Security
+- Headers: CSP (`default-src 'self'`), X-Content-Type-Options, X-Frame-Options, X-XSS-Protection, Referrer-Policy
+- Upload auth: Bearer token required when `-upload-secret` is set (default: "password")
+- MIME detection and nosniff
+- Input/path sanitization; ASCII checks for previews
 
-### Test Categories
-- **Utility Functions** - Name generation, validation, hashing
-- **HTTP Handlers** - Upload, download, static file serving
-- **Security** - Header validation, input sanitization
-- **File Operations** - Size calculation, type detection
-- **Error Handling** - Edge cases and invalid inputs
-- **Performance** - Benchmark tests for critical functions
-- **Integration** - End-to-end workflows
+---
 
-### Running Tests
+## Performance
+- Immutable hashed assets with `Cache-Control: public, max-age=31536000, immutable`
+- Content negotiation (br > gzip > raw) for `/static/*`
+- All stored files gzipped on disk
+- Chunked uploads for large files
 
+---
+
+## Testing
 ```bash
 # Run all tests
-go test -v
+go test -v ./...
 
-# Run specific test
-go test -v -run TestRandomName
+# Coverage
+go test -cover ./...
 
-# Run with coverage
-go test -cover
-
-# Run benchmarks
+# Benchmarks
 go test -bench=.
-
-# Run security tests
-go test -v -run TestSecurity
 ```
 
-## 🔒 Security
+---
 
-### Authentication
-- Bearer token authentication for uploads
-- Configurable upload secret
-- Input validation and sanitization
-
-### Headers
-- `Content-Security-Policy: default-src 'self'`
-- `X-Content-Type-Options: nosniff`
-- `X-Frame-Options: DENY`
-- `X-XSS-Protection: 1; mode=block`
-- `Referrer-Policy: no-referrer`
-
-### File Safety
-- File type validation
-- Size limits (per-file and total)
-- Name sanitization
-- Automatic cleanup of temporary files
-
-## 📊 Performance
-
-- **Gzip Compression** - All stored files are compressed
-- **Efficient Random Generation** - Cryptographically secure seeded randomness
-- **Chunked Uploads** - Support for large file uploads
-- **Concurrent Safe** - Thread-safe upload handling with mutexes
-
-## 🔧 Development
-
-### Code Quality
-- Modern Go practices (Go 1.20+ features)
-- Comprehensive error handling
-- Proper resource cleanup
-- Structured logging
-- Type safety
-
-### Project Structure
+## Project Layout
 ```
-main.go           # 1197 lines - Core server logic
-utils.go          # 305 lines  - Utility functions  
-main_test.go      # 400+ lines - Test battery
-static/           # Web assets (icons, CSS, JS)
-data/             # File storage
+static/         # Built UI + precompressed assets (embedded)
+ui/             # React + Vite + Tailwind UI source
+main.go         # Server, embedding, routes, static negotiation
+utils.go        # Helpers (naming, validation)
+main_test.go    # Test suite
+Dockerfile      # Multi-stage (UI + Go)
+build.sh        # Build UI, run tests, produce binary
+launch.sh       # Env-driven launcher
 ```
 
-## 📈 Roadmap
+---
 
-### Phase 1: ✅ Codebase Cleanup & Modernization (COMPLETED)
-- ✅ Audit and remove deprecated functions
-- ✅ Implement modern Go idioms
-- ✅ Add comprehensive error handling
-- ✅ Create full test battery
-- ✅ Security headers and validation
+## Troubleshooting
+- “UI looks unstyled”: hard-refresh/clear cache. Ensure `ui/src/index.css` contains `@import "tailwindcss";` and rebuild (`npm run build --prefix ui`).
+- “Static not found/404”: ensure Vite `base: '/static/'`, and UI built into `static/`.
+- “Wrong MIME or encoding”: static handler negotiates `.br/.gz`; verify assets exist under `static/assets/*.(br|gz)`.
+- Windows paths: run `npm` with `--prefix ui` from repo root.
 
-### Phase 2: 🔄 Feature Parity with transfer.sh (IN PROGRESS)
-- [ ] File encryption/decryption (AES256, GPG)
-- [ ] Enhanced file metadata tracking
-- [ ] File versioning and backup
-- [ ] Grouped file/folder uploads
-- [ ] Server-side GPG key management
+---
 
-### Phase 3: 📊 API Modernization
-- [ ] OpenAPI specification
-- [ ] RESTful API design
-- [ ] Consistent error responses
-- [ ] API versioning
+## Roadmap
+- E2E encryption (optional per-upload)
+- OpenAPI spec + typed client
+- CI/CD (lint, test, release)
+- PWA/service worker
 
-### Phase 4: 🛡️ Advanced Security & Cryptography
-- [ ] End-to-end encryption
-- [ ] Password-protected uploads
-- [ ] GPG signature verification
-- [ ] Enhanced authentication
+---
 
-### Phase 5: 📚 Documentation & Deployment
-- [ ] Complete API documentation
-- [ ] Docker improvements
-- [ ] CI/CD pipeline
-- [ ] Cross-platform builds
-
-## 🤝 Contributing
-
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes
-4. Add tests for new functionality
-5. Ensure all tests pass: `go test -v`
-6. Submit a pull request
-
-### Code Style
-- Follow Go conventions and `gofmt`
-- Add tests for new functions
-- Handle errors appropriately
-- Use structured logging
-- Document public functions
-
-## 📝 License
-
-[Add your license information here]
-
-## 🆘 Support
-
-For issues and questions:
-1. Check the test suite for examples
-2. Review the security headers implementation
-3. See the configuration options above
-4. Submit an issue with reproduction steps
+## License
+TBD. Add a LICENSE file appropriate to your distribution.
