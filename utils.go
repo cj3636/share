@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"math/rand"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -304,4 +306,22 @@ func WordHash(s string) string {
 		return hashSeed(s)
 	}
 	return strings.ToLower(RandomName(strconv.Itoa(int(h.Sum32())), ModeWord))
+}
+
+func GetFileContentTypeReader(fname string, file io.Reader) (contentType string, isascii bool, err error) {
+	buf := make([]byte, 512)
+	n, _ := file.Read(buf)
+	buf = buf[:n]
+	contentType = strings.Split(http.DetectContentType(buf), ";")[0]
+	isascii = isASCII(buf)
+	return
+}
+
+func isASCII(b []byte) bool {
+	for _, c := range b {
+		if c > unicode.MaxASCII {
+			return false
+		}
+	}
+	return true
 }

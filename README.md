@@ -1,217 +1,100 @@
-# Share (Go + Vite)
+# Share
 
-A fast, minimalist file sharing service with a modern dark UI, built with Go and React (Vite + Tailwind). It supports single and chunked uploads, immutable hashed assets, and precompressed static delivery (Brotli/Gzip) with strong security headers.
+Lightweight chunked file upload microservice in Go. Provides authenticated streaming uploads over PUT or multipart POST. Large files are written to disk in compressed chunks (gzip) with a configurable maximum chunk size.
 
-<p align="left">
-  <a href="#">
-    <img alt="Go" src="https://img.shields.io/badge/Go-1.22+-00ADD8?logo=go&logoColor=white" />
-  </a>
-  <a href="#">
-    <img alt="Vite" src="https://img.shields.io/badge/Vite-7.x-646CFF?logo=vite&logoColor=white" />
-  </a>
-  <a href="#">
-    <img alt="React" src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black" />
-  </a>
-  <a href="#">
-    <img alt="TailwindCSS" src="https://img.shields.io/badge/Tailwind-4.x-06B6D4?logo=tailwindcss&logoColor=white" />
-  </a>
-  <a href="#">
-    <img alt="License" src="https://img.shields.io/badge/license-TBD-lightgrey" />
-  </a>
-</p>
+## Status
+Experimental – API surface intentionally small. Download/reassembly endpoint not yet exposed (helper exists internally). Original richer UI/static serving removed in this trimmed build; roadmap below lists potential reintroductions.
 
 ## Features
-- Chunked and single uploads, with size limits
-- Auto-cleanup based on size and time (minutes per gigabyte)
-- Dark, minimalist UI with drag-and-drop, progress bar, QR code, clipboard copy, previews
-- Immutable, hashed assets with precompression (.br, .gz) and content negotiation
-- Strong security headers, MIME detection, gzip storage
-- Embedded static files via Go 1.16+ `embed`
+- Streaming chunked uploads (PUT /filename)
+- Multipart form uploads (POST /upload with field `file`)
+- Configurable maximum file size (`MAX_FILE`) and chunk size (`MAX_CHUNK`)
+- Validation: `MAX_CHUNK` must be <= `MAX_FILE`
+- Per-upload bearer token authentication
+- Gzip compression per chunk on disk (chunk-00000.gz, ...)
+- Minimal security headers (CSP, nosniff, X-Frame-Options, Referrer-Policy)
 
----
-
-## Quickstart
-
-### Prerequisites
-- Go 1.22+
-- Node 20+ (for UI builds)
-
-### Dev mode (Windows PowerShell 7)
-The workspace is configured so npm commands run from root by adding `--prefix ui`.
-
-```powershell
-# Install UI deps and build once
-npm ci --prefix ui
-npm run build --prefix ui
-
-# Run Go tests
-go test -v ./...
-
-# Start the server
-go build -o share.exe .
-./share.exe -debug=true
-# Browse: http://localhost:8222/
-```
-
-### Dev mode (Vite dev server + Go API)
-Vite proxy forwards API calls to Go at :8222.
-
+## Quick Start
 ```bash
-# Terminal A - Go API
-GOFLAGS= go run . -debug=true
+# Build & run
+go build -o share .
+./share -upload-secret mytoken
 
-# Terminal B - Vite dev server
-npm ci --prefix ui
-npm run dev --prefix ui
-# Browse: http://localhost:5173/ (assets served by Vite)
-```
-
-### Production build
-```bash
-# Build UI, run tests, and produce binary
-./build.sh prod
-# or on Windows PowerShell
-bash ./build.sh prod
-
-# Run
-./share -public http://localhost:8222 -data ./data -port 8222 -upload-secret password
-```
-
-### Docker
-Multi-stage Dockerfile builds the UI and statically linked Go binary.
-
-```bash
-# Build image
-docker build -t share:latest .
-
-# Run container
-docker run --rm -p 8222:8222 \
-  -e PUBLIC_URL="http://localhost:8222" \
-  -e DATA_DIR="/data" \
-  -e UPLOAD_SECRET="password" \
-  -v $(pwd)/data:/data \
-  share:latest
-```
-
----
-
-## Configuration
-Configurable via flags (CLI) or env (Docker). Defaults shown in parentheses.
-
-Flags:
-- `-public` string: Public URL to use ("http://localhost:8222")
-- `-data` string: Data directory ("data")
-- `-port` string: Port ("8222")
-- `-debug` bool: Debug logging (true)
-- `-max-file` int64: Max bytes per file (100000000)
-- `-max-total` int64: Max total bytes (10000000000)
-- `-min-per-gig` float64: Minutes per gigabyte for auto-deletion (30)
-- `-upload-secret` string: Upload bearer token ("password")
-
-Docker env:
-- `PUBLIC_URL`, `DATA_DIR`, `PORT`, `MAX_FILE`, `MAX_TOTAL`, `MIN_PER_GIG`, `DEBUG`, `UPLOAD_SECRET`
-
----
-
-## API
-
-### Upload
-- PUT `/{filename}`
-- POST `/upload` (form-data, field: `file`)
-
-Examples:
-```bash
-# PUT
+# PUT upload (stream)
 curl -X PUT \
-  -H "Authorization: Bearer YOUR_SECRET" \
-  --data-binary @file.txt \
-  http://localhost:8222/file.txt
+  -H "Authorization: Bearer mytoken" \
+  --data-binary @large.bin \
+  http://localhost:8222/large.bin
 
-# POST
+# Multipart upload
 curl -X POST \
-  -H "Authorization: Bearer YOUR_SECRET" \
+  -H "Authorization: Bearer mytoken" \
   -F "file=@document.pdf" \
   http://localhost:8222/upload
 ```
+Response (201):
+```json
+{"id":"ab12cd34","name":"large.bin","size":1234567,"chunks":5}
+```
+A metadata file is stored at: `data/<id>/meta`
 
-### Download
-- GET `/{id}/{filename}` (HTML detail page with preview)
-- GET `/1/{id}/{filename}` (raw content)
+## Configuration
+Flags (env var in parentheses):
+- `-public` (PUBLIC_URL) default: http://localhost:8222 (informational)
+- `-data` (DATA_DIR) default: data
+- `-port` (PORT) default: 8222
+- `-debug` (DEBUG) default: true
+- `-max-file` (MAX_FILE) default: 104857600 (100MB)
+- `-max-total` (MAX_TOTAL) default: 10737418240 (10GB placeholder, not enforced yet)
+- `-min-per-gig` (MIN_PER_GIG) default: 30 (reserved for future retention logic)
+- `-upload-secret` (UPLOAD_SECRET) default: password
+- `-max-chunk` (MAX_CHUNK) default: 104857600 (100MB)
 
-### Utility
-- GET `/delete/{id}` — delete by ID
-- GET `/exists/{id}/{filename}` — JSON exists check
+Constraints:
+- `MAX_CHUNK <= MAX_FILE`
+- `MAX_TOTAL >= MAX_FILE`
 
----
+## Environment Example
+```bash
+export UPLOAD_SECRET=secret123
+export MAX_FILE=$((200*1024*1024))      # 200MB
+export MAX_CHUNK=$((32*1024*1024))      # 32MB chunks
+./share
+```
 
-## UI Development
-- Tech: React 19, Vite 7, Tailwind v4
-- Tailwind entry: `ui/src/index.css` with `@import "tailwindcss";`
-- Vite base path `/static/`; build outputs to `static/` (embedded by Go)
-- Precompression: Brotli (.br) and Gzip (.gz) for assets
-- Dev server: `vite.config.js` proxies `/upload`, `/download`, `/exists` to `http://localhost:8222`
-
----
-
-## Security
-- Headers: CSP (`default-src 'self'`), X-Content-Type-Options, X-Frame-Options, X-XSS-Protection, Referrer-Policy
-- Upload auth: Bearer token required when `-upload-secret` is set (default: "password")
-- MIME detection and nosniff
-- Input/path sanitization; ASCII checks for previews
-
----
-
-## Performance
-- Immutable hashed assets with `Cache-Control: public, max-age=31536000, immutable`
-- Content negotiation (br > gzip > raw) for `/static/*`
-- All stored files gzipped on disk
-- Chunked uploads for large files
-
----
+## Reassembly (internal helper)
+The project includes an internal helper `reassembleFile(dir, writer)` that concatenates and decompresses chunk files in order. A future download endpoint may expose this as a single stream.
 
 ## Testing
 ```bash
-# Run all tests
 go test -v ./...
-
-# Coverage
-go test -cover ./...
-
-# Benchmarks
-go test -bench=.
 ```
+Coverage focuses on:
+- Config validation (size constraints)
+- PUT streaming multi-chunk path
+- Enforcement after boundary overflow
+- Multipart upload handling
+- Reassembly correctness
+- Exact chunk boundary edge case
 
----
-
-## Project Layout
-```
-static/         # Built UI + precompressed assets (embedded)
-ui/             # React + Vite + Tailwind UI source
-main.go         # Server, embedding, routes, static negotiation
-utils.go        # Helpers (naming, validation)
-main_test.go    # Test suite
-Dockerfile      # Multi-stage (UI + Go)
-build.sh        # Build UI, run tests, produce binary
-launch.sh       # Env-driven launcher
-```
-
----
-
-## Troubleshooting
-- “UI looks unstyled”: hard-refresh/clear cache. Ensure `ui/src/index.css` contains `@import "tailwindcss";` and rebuild (`npm run build --prefix ui`).
-- “Static not found/404”: ensure Vite `base: '/static/'`, and UI built into `static/`.
-- “Wrong MIME or encoding”: static handler negotiates `.br/.gz`; verify assets exist under `static/assets/*.(br|gz)`.
-- Windows paths: run `npm` with `--prefix ui` from repo root.
-
----
+## Security Notes
+- Bearer token required for all uploads when `UPLOAD_SECRET` is set (default: password – change this!)
+- Filenames sanitized to base name only
+- CSP: `default-src 'self'`
+- Limited in scope: no user enumeration, no listing API
 
 ## Roadmap
-- E2E encryption (optional per-upload)
-- OpenAPI spec + typed client
-- CI/CD (lint, test, release)
-- PWA/service worker
+- Public download endpoint with on-the-fly reassembly
+- Optional static UI reintroduction (React/Tailwind) via embed
+- Automatic retention / total storage pruning using `MAX_TOTAL` & `MIN_PER_GIG`
+- Checksum / integrity metadata
+- Optional client-side encryption
+- Range requests for partial downloads
 
----
+## Contributing
+1. Fork & branch: `feat/my-change`
+2. Update / add tests (`go test ./...` must pass)
+3. Open PR with concise description & rationale
 
 ## License
-TBD. Add a LICENSE file appropriate to your distribution.
+TBD – add an appropriate LICENSE file before production use.

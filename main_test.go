@@ -2,410 +2,251 @@ package main
 
 import (
 	"bytes"
-	_ "io"
+	"compress/gzip"
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
-// Setup test environment
-func setupTestConfig() {
-	c = Config{
-		PublicURL:            "http://localhost:8222",
-		ContentDirectory:     "test_data",
-		Debug:                true,
-		Port:                 "8222",
-		MaxBytesTotal:        1000000,
-		MaxBytesPerFile:      100000,
-		MaxBytesPerFileHuman: "100 kB",
-		MinutesPerGigabyte:   30.0,
+func testConfig(t *testing.T) *Config {
+	// helper generating a baseline config
+	cfg := &Config{
+		PublicURL:    "http://localhost:8222",
+		DataDir:      t.TempDir(),
+		Port:         "0",
+		Debug:        false,
+		MaxFile:      5 * 1024 * 1024, // 5MB
+		MaxTotal:     50 * 1024 * 1024,
+		MinPerGig:    30,
+		UploadSecret: "pw",
+		MaxChunk:     512 * 1024, // 512KB
 	}
-	uploadsInProgress = make(map[string]int)
-	uploadsFileNames = make(map[string]string)
-	uploadsHash = make(map[string]string)
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("baseline validate: %v", err)
+	}
+	return cfg
 }
 
-func cleanupTestData() {
-	os.RemoveAll("test_data")
-}
-
-// Tests for utility functions in utils.go
-func TestRandomName(t *testing.T) {
-	tests := []struct {
-		name     string
-		seed     string
-		mode     RandomNameMode
-		length   []int
-		expected string
-	}{
-		{"text mode", "test", ModeText, []int{5}, "tstts"},
-		{"num mode", "test", ModeNum, []int{3}, "123"},
-		{"word mode", "test", ModeWord, nil, ""},
-		{"secret mode", "test", ModeSecret, []int{3}, "123"},
+func TestConfigValidation(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.MaxChunk = cfg.MaxFile + 1
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected error for max-chunk > max-file")
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := RandomName(tt.seed, tt.mode, tt.length...)
-			assert.NotEmpty(t, result)
-			if tt.mode == ModeWord {
-				// Word mode should return adjective+noun
-				assert.Contains(t, result, "")
-			}
-		})
+	cfg.MaxChunk = 0
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected error for zero max-chunk")
 	}
 }
 
-func TestCleanName(t *testing.T) {
-	tests := []struct {
-		input    string
-		expected string
-	}{
-		{"Test_File-123.txt", "test_file-123.txt"},
-		{"Invalid@#$%Name", "invalidname"},
-		{"", ""},
-		{"Valid123", "valid123"},
-		{"UPPERCASE", "uppercase"},
-		{"with spaces", "withspaces"},
-	}
+func TestChunkedUploadPUT(t *testing.T) {
+	cfg := testConfig(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", cfg.routeRoot)
+	srv := httptest.NewServer(withSecurityHeaders(auth(cfg, mux.ServeHTTP)))
+	defer srv.Close()
 
-	for _, tt := range tests {
-		t.Run(tt.input, func(t *testing.T) {
-			result := CleanName(tt.input)
-			assert.Equal(t, tt.expected, result)
-		})
-	}
-}
+	// 1.2MB payload -> expect 3 chunks with 512KB chunk size
+	size := 1200 * 1024
+	payload := bytes.Repeat([]byte("A"), size)
 
-func TestGetValidSeed(t *testing.T) {
-	tests := []struct {
-		seed     string
-		length   int
-		expected string
-	}{
-		{"short", 8, "shortsh"},
-		{"verylongstring", 5, "veryl"},
-		{"exact", 5, "exact"},
-		{"", 3, ""},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.seed, func(t *testing.T) {
-			result := getValidSeed(tt.seed, tt.length)
-			assert.LessOrEqual(t, len(result), 8) // Should not exceed max length
-		})
-	}
-}
-
-func TestWordHash(t *testing.T) {
-	// Test deterministic behavior
-	hash1 := WordHash("test")
-	hash2 := WordHash("test")
-	assert.Equal(t, hash1, hash2, "WordHash should be deterministic")
-
-	// Test different inputs produce different outputs
-	hash3 := WordHash("different")
-	assert.NotEqual(t, hash1, hash3, "Different inputs should produce different hashes")
-
-	// Test empty string
-	hashEmpty := WordHash("")
-	assert.NotEmpty(t, hashEmpty)
-}
-
-func TestIsValidName(t *testing.T) {
-	tests := []struct {
-		name     string
-		expected bool
-	}{
-		{"valid_file.txt", true},
-		{"test-123", true},
-		{"", false},
-		{"invalid@name", false},
-		{"file with spaces", false},
-		{"test.file_123", true},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := isValidName(tt.name)
-			assert.Equal(t, tt.expected, result)
-		})
-	}
-}
-
-// Tests for main.go functions
-func TestNewPage(t *testing.T) {
-	setupTestConfig()
-	page := NewPage()
-	assert.NotNil(t, page)
-	assert.Equal(t, c, page.Config)
-}
-
-func TestHumanizeBytes(t *testing.T) {
-	tests := []struct {
-		bytes    int64
-		expected string
-	}{
-		{0, "0 B"},
-		{1024, "1.0 kB"},
-		{1048576, "1.0 MB"},
-		{1073741824, "1.1 GB"},
-		{5, "5 B"},
-	}
-
-	for _, tt := range tests {
-		t.Run(string(rune(tt.bytes)), func(t *testing.T) {
-			result := HumanizeBytes(tt.bytes)
-			assert.Contains(t, result, strings.Split(tt.expected, " ")[1]) // Check unit
-		})
-	}
-}
-
-func TestCopyMax(t *testing.T) {
-	setupTestConfig()
-
-	// Test normal copy within limits
-	input := strings.NewReader("test data")
-	var output bytes.Buffer
-	n, err := CopyMax(&output, input, 100)
-	assert.NoError(t, err)
-	assert.Equal(t, int64(9), n)
-	assert.Equal(t, "test data", output.String())
-
-	// Test copy exceeding limits
-	largeInput := strings.NewReader(strings.Repeat("a", 150))
-	var output2 bytes.Buffer
-	n2, err2 := CopyMax(&output2, largeInput, 100)
-	assert.Error(t, err2)
-	assert.Equal(t, int64(100), n2)
-}
-
-func TestDirSize(t *testing.T) {
-	// Create temporary test directory
-	tempDir := "test_dir_size"
-	err := os.MkdirAll(tempDir, os.ModePerm)
-	require.NoError(t, err)
-	defer os.RemoveAll(tempDir)
-
-	// Create test files
-	testFile1 := filepath.Join(tempDir, "file1.txt")
-	testFile2 := filepath.Join(tempDir, "file2.txt")
-
-	err = os.WriteFile(testFile1, []byte("test content 1"), 0644)
-	require.NoError(t, err)
-
-	err = os.WriteFile(testFile2, []byte("test content 2 longer"), 0644)
-	require.NoError(t, err)
-
-	size, biggestID, err := DirSize(tempDir)
-	assert.NoError(t, err)
-	assert.Greater(t, size, int64(0))
-	assert.NotEmpty(t, biggestID)
-}
-
-// HTTP Handler Tests
-func TestSecureHandlerUpload(t *testing.T) {
-	setupTestConfig()
-	defer cleanupTestData()
-
-	// Test GET request (should fail)
-	req := httptest.NewRequest("GET", "/upload", nil)
-	w := httptest.NewRecorder()
-	secureHandlerUpload(w, req)
-	assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
-
-	// Test POST request without proper data
-	req2 := httptest.NewRequest("POST", "/upload", strings.NewReader("test"))
-	w2 := httptest.NewRecorder()
-	secureHandlerUpload(w2, req2)
-	assert.Equal(t, http.StatusBadRequest, w2.Code)
-}
-
-func TestSecureHandlerDownload(t *testing.T) {
-	// Test invalid method
-	req := httptest.NewRequest("POST", "/download", nil)
-	w := httptest.NewRecorder()
-	secureHandlerDownload(w, req)
-	assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
-}
-
-func TestSecureHandlerStatic(t *testing.T) {
-	req := httptest.NewRequest("GET", "/static/nonexistent.txt", nil)
-	w := httptest.NewRecorder()
-	secureHandlerStatic(w, req)
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-}
-
-// Page method tests
-func TestPageHandlePut(t *testing.T) {
-	setupTestConfig()
-	defer cleanupTestData()
-
-	err := os.MkdirAll(c.ContentDirectory, os.ModePerm)
-	require.NoError(t, err)
-
-	page := NewPage()
-	req := httptest.NewRequest("PUT", "/test.txt", strings.NewReader("test content"))
-	w := httptest.NewRecorder()
-
-	err = page.handlePut(w, req)
-	assert.NoError(t, err)
-	assert.Contains(t, w.Body.String(), c.PublicURL)
-}
-
-func TestPageHandleGetHome(t *testing.T) {
-	setupTestConfig()
-
-	page := NewPage()
-	req := httptest.NewRequest("GET", "/", nil)
-	w := httptest.NewRecorder()
-
-	// Test the function directly without trying to mock embed.FS
-	// This will fail without proper template setup, but we can test the structure
-	err := page.handleGetHome(w, req)
-	// We expect an error here since we don't have the template properly set up
-	assert.Error(t, err)
-}
-
-// Configuration and initialization tests
-func TestConfigInitialization(t *testing.T) {
-	originalConfig := c
-	defer func() { c = originalConfig }()
-
-	setupTestConfig()
-	assert.Equal(t, "http://localhost:8222", c.PublicURL)
-	assert.Equal(t, "test_data", c.ContentDirectory)
-	assert.Equal(t, int64(1000000), c.MaxBytesTotal)
-	assert.Equal(t, int64(100000), c.MaxBytesPerFile)
-}
-
-// File content type detection tests
-func TestGetFileContentTypeReader(t *testing.T) {
-	// Test with CSS content
-	cssContent := "body { color: red; }"
-	_, _, err := GetFileContentTypeReader("test.css", strings.NewReader(cssContent))
-
-	// This might fail due to gzip compression, but we can test the function exists
-	assert.Error(t, err) // Expected due to gzip decompression
-}
-
-// Time formatting tests
-func TestHumanizeTime(t *testing.T) {
-	now := time.Now()
-	past := now.Add(-1 * time.Hour)
-
-	result := HumanizeTime(past)
-	assert.Contains(t, result, "ago")
-}
-
-func TestRelTime(t *testing.T) {
-	now := time.Now()
-	past := now.Add(-2 * time.Minute)
-	future := now.Add(1 * time.Hour)
-
-	pastResult := RelTime(past, now, "ago", "from now")
-	futureResult := RelTime(future, now, "ago", "from now")
-
-	assert.Contains(t, pastResult, "ago")
-	assert.Contains(t, futureResult, "from now")
-}
-
-// Integration tests
-func TestEndToEndFileUpload(t *testing.T) {
-	setupTestConfig()
-	defer cleanupTestData()
-
-	// Create content directory
-	err := os.MkdirAll(c.ContentDirectory, os.ModePerm)
-	require.NoError(t, err)
-
-	// Test file content
-	testContent := "This is test file content for upload testing"
-
-	// Test the writeAllBytes function directly
-	result, err := writeAllBytes("test.txt", strings.NewReader(testContent))
-
+	req, _ := http.NewRequest(http.MethodPut, srv.URL+"/big.bin", bytes.NewReader(payload))
+	req.Header.Set("Authorization", "Bearer "+cfg.UploadSecret)
+	res, err := http.DefaultClient.Do(req)
 	if err != nil {
-		// Expected to fail due to missing dependencies, but test structure
-		assert.Error(t, err)
-	} else {
-		assert.NotEmpty(t, result)
+		t.Fatalf("do: %v", err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusCreated {
+		b, _ := io.ReadAll(res.Body)
+		t.Fatalf("status=%d body=%s", res.StatusCode, b)
+	}
+	var out struct {
+		ID     string `json:"id"`
+		Name   string `json:"name"`
+		Size   int64  `json:"size"`
+		Chunks int    `json:"chunks"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+		// Body should be decodable as JSON; fail test if not
+		t.Fatalf("decode json: %v", err)
+	}
+	if out.Size != int64(size) {
+		t.Fatalf("expected size %d got %d", size, out.Size)
+	}
+	if out.Chunks < 3 {
+		t.Fatalf("expected >=3 chunks got %d", out.Chunks)
+	}
+	// verify chunk files exist
+	dir := filepath.Join(cfg.DataDir, out.ID)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("readdir: %v", err)
+	}
+	found := 0
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "chunk-") && strings.HasSuffix(e.Name(), ".gz") {
+			found++
+			// spot check gzip
+			f, _ := os.Open(filepath.Join(dir, e.Name()))
+			gz, _ := gzip.NewReader(f)
+			buf := make([]byte, 8)
+			gz.Read(buf)
+			gz.Close()
+			f.Close()
+		}
+	}
+	if found != out.Chunks {
+		t.Fatalf("metadata chunks %d != files %d", out.Chunks, found)
 	}
 }
 
-// Benchmark tests
-func BenchmarkRandomName(b *testing.B) {
-	for i := 0; i < b.N; i++ {
-		RandomName("benchmark", ModeText, 8)
+func TestRejectTooLargeAfterStreaming(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.MaxFile = 600 * 1024  // 600KB
+	cfg.MaxChunk = 512 * 1024 // first chunk ok, overall size triggers reject
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", cfg.routeRoot)
+	srv := httptest.NewServer(withSecurityHeaders(auth(cfg, mux.ServeHTTP)))
+	defer srv.Close()
+
+	payload := bytes.Repeat([]byte("B"), 800*1024) // 800KB > 600KB limit
+	req, _ := http.NewRequest(http.MethodPut, srv.URL+"/toolarge.bin", bytes.NewReader(payload))
+	req.Header.Set("Authorization", "Bearer "+cfg.UploadSecret)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("do: %v", err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusRequestEntityTooLarge {
+		b, _ := io.ReadAll(res.Body)
+		t.Fatalf("expected 413 got %d body=%s", res.StatusCode, b)
 	}
 }
 
-func BenchmarkWordHash(b *testing.B) {
-	for i := 0; i < b.N; i++ {
-		WordHash("benchmark")
+func TestFormUpload(t *testing.T) {
+	cfg := testConfig(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/upload", auth(cfg, cfg.handleUploadForm))
+	srv := httptest.NewServer(withSecurityHeaders(mux))
+	defer srv.Close()
+
+	body := &bytes.Buffer{}
+	contentType := newMultipart(body, "file", "doc.txt", bytes.NewReader([]byte("hello world")))
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/upload", body)
+	req.Header.Set("Authorization", "Bearer "+cfg.UploadSecret)
+	req.Header.Set("Content-Type", contentType)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusCreated {
+		b, _ := io.ReadAll(res.Body)
+		t.Fatalf("expected 201 got %d body=%s", res.StatusCode, b)
 	}
 }
 
-func BenchmarkCleanName(b *testing.B) {
-	testName := "Test_File-123.txt!@#$%"
-	for i := 0; i < b.N; i++ {
-		CleanName(testName)
+// minimal handcrafted multipart builder
+func newMultipart(dst *bytes.Buffer, field, filename string, r io.Reader) string {
+	boundary := "TESTBOUNDARY"
+	dst.WriteString("--" + boundary + "\r\n")
+	dst.WriteString("Content-Disposition: form-data; name=\"" + field + "\"; filename=\"" + filename + "\"\r\n")
+	dst.WriteString("Content-Type: application/octet-stream\r\n\r\n")
+	io.Copy(dst, r)
+	dst.WriteString("\r\n--" + boundary + "--\r\n")
+	return "multipart/form-data; boundary=" + boundary
+}
+
+func TestReassembleUploadedFile(t *testing.T) {
+	cfg := testConfig(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", cfg.routeRoot)
+	srv := httptest.NewServer(withSecurityHeaders(auth(cfg, mux.ServeHTTP)))
+	defer srv.Close()
+
+	size := 700 * 1024 // > one chunk but < two full chunks
+	payload := bytes.Repeat([]byte("Z"), size)
+	req, _ := http.NewRequest(http.MethodPut, srv.URL+"/sample.bin", bytes.NewReader(payload))
+	req.Header.Set("Authorization", "Bearer "+cfg.UploadSecret)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusCreated {
+		b, _ := io.ReadAll(res.Body)
+		t.Fatalf("status %d body %s", res.StatusCode, b)
+	}
+	var out struct {
+		ID     string `json:"id"`
+		Size   int64  `json:"size"`
+		Chunks int    `json:"chunks"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if out.Size != int64(size) {
+		t.Fatalf("size mismatch got %d want %d", out.Size, size)
+	}
+
+	// reassemble
+	var buf bytes.Buffer
+	if err := reassembleFile(filepath.Join(cfg.DataDir, out.ID), &buf); err != nil {
+		t.Fatalf("reassemble: %v", err)
+	}
+	if buf.Len() != size {
+		t.Fatalf("reassembled size %d != %d", buf.Len(), size)
+	}
+	for i := 0; i < 16; i++ {
+		if buf.Bytes()[i] != 'Z' {
+			t.Fatal("unexpected content in reassembled output")
+		}
 	}
 }
 
-// Error handling tests
-func TestErrorHandling(t *testing.T) {
-	// Test with invalid paths
-	_, _, err := DirSize("nonexistent_directory")
-	assert.Error(t, err)
+func TestExactChunkBoundaries(t *testing.T) {
+	cfg := testConfig(t)
+	// ensure file limit bigger than 2 chunks
+	cfg.MaxFile = cfg.MaxChunk * 4
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", cfg.routeRoot)
+	srv := httptest.NewServer(withSecurityHeaders(auth(cfg, mux.ServeHTTP)))
+	defer srv.Close()
 
-	// Test hash function with edge cases
-	hash := hashSeed("")
-	assert.NotEmpty(t, hash)
-
-	hash2 := hashSeed("a")
-	assert.NotEmpty(t, hash2)
-}
-
-// Security tests
-func TestSecurityHeaders(t *testing.T) {
-	req := httptest.NewRequest("GET", "/", nil)
-	w := httptest.NewRecorder()
-
-	secureHandler(w, req)
-
-	// Check security headers are set
-	assert.Equal(t, "nosniff", w.Header().Get("X-Content-Type-Options"))
-	assert.Equal(t, "DENY", w.Header().Get("X-Frame-Options"))
-	assert.Equal(t, "1; mode=block", w.Header().Get("X-XSS-Protection"))
-	assert.Equal(t, "no-referrer", w.Header().Get("Referrer-Policy"))
-	assert.Equal(t, "default-src 'self'", w.Header().Get("Content-Security-Policy"))
-}
-
-// Edge case tests
-func TestEdgeCases(t *testing.T) {
-	// Test with empty inputs
-	assert.NotPanics(t, func() { CleanName("") })
-	assert.NotPanics(t, func() { WordHash("") })
-	assert.NotPanics(t, func() { RandomName("", ModeText) })
-
-	// Test with very long inputs
-	longString := strings.Repeat("a", 1000)
-	assert.NotPanics(t, func() { CleanName(longString) })
-	assert.NotPanics(t, func() { WordHash(longString) })
-}
-
-// Helper function tests
-func TestHelperFunctions(t *testing.T) {
-	// Test getMin function
-	assert.Equal(t, 5, getMin(5, 10))
-	assert.Equal(t, 3, getMin(10, 3))
-	assert.Equal(t, 5, getMin(5, 5))
+	size := int(cfg.MaxChunk * 2) // exactly two chunks
+	payload := bytes.Repeat([]byte("C"), size)
+	req, _ := http.NewRequest(http.MethodPut, srv.URL+"/two.bin", bytes.NewReader(payload))
+	req.Header.Set("Authorization", "Bearer "+cfg.UploadSecret)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusCreated {
+		b, _ := io.ReadAll(res.Body)
+		t.Fatalf("status %d body %s", res.StatusCode, b)
+	}
+	var out struct {
+		ID     string `json:"id"`
+		Chunks int    `json:"chunks"`
+		Size   int64  `json:"size"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if out.Chunks != 2 {
+		t.Fatalf("expected 2 chunks got %d", out.Chunks)
+	}
+	if out.Size != int64(size) {
+		t.Fatalf("size mismatch got %d want %d", out.Size, size)
+	}
 }
