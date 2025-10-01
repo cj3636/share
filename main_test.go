@@ -3,14 +3,18 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
+	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func testConfig(t *testing.T) *Config {
@@ -248,5 +252,109 @@ func TestExactChunkBoundaries(t *testing.T) {
 	}
 	if out.Size != int64(size) {
 		t.Fatalf("size mismatch got %d want %d", out.Size, size)
+	}
+}
+
+func TestDownloadEndpointChecksum(t *testing.T) {
+	cfg := testConfig(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", cfg.routeRoot)
+	srv := httptest.NewServer(withSecurityHeaders(auth(cfg, mux.ServeHTTP)))
+	defer srv.Close()
+
+	payload := bytes.Repeat([]byte("D"), 300*1024)
+	req, _ := http.NewRequest(http.MethodPut, srv.URL+"/download.bin", bytes.NewReader(payload))
+	req.Header.Set("Authorization", "Bearer "+cfg.UploadSecret)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("upload: %v", err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusCreated {
+		b, _ := io.ReadAll(res.Body)
+		t.Fatalf("upload status=%d body=%s", res.StatusCode, b)
+	}
+	dec := json.NewDecoder(res.Body)
+	raw := make(map[string]interface{})
+	if err := dec.Decode(&raw); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	id := raw["id"].(string)
+	name := raw["name"].(string)
+	checksum := raw["sha256"].(string)
+
+	// GET download
+	getRes, err := http.Get(srv.URL + "/f/" + id + "/" + name)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	defer getRes.Body.Close()
+	if getRes.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(getRes.Body)
+		t.Fatalf("download status=%d body=%s", getRes.StatusCode, b)
+	}
+	body, _ := io.ReadAll(getRes.Body)
+	if len(body) != len(payload) {
+		t.Fatalf("length mismatch got %d want %d", len(body), len(payload))
+	}
+	calc := sha256.Sum256(payload)
+	if checksum != hexLower(calc[:]) {
+		t.Fatalf("checksum mismatch meta=%s calc=%x", checksum, calc)
+	}
+	if hdr := getRes.Header.Get("X-Checksum-SHA256"); hdr != checksum {
+		t.Fatalf("header checksum mismatch %s %s", hdr, checksum)
+	}
+}
+
+func hexLower(b []byte) string { return fmt.Sprintf("%x", b) }
+
+func TestPruneIfNeeded(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.MaxTotal = 250 * 1024 // 250KB
+	cfg.MaxFile = 300 * 1024
+	cfg.MaxChunk = 128 * 1024
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", cfg.routeRoot)
+	srv := httptest.NewServer(withSecurityHeaders(auth(cfg, mux.ServeHTTP)))
+	defer srv.Close()
+
+	rndPayload := func(size int) []byte {
+		b := make([]byte, size)
+		rand.New(rand.NewSource(time.Now().UnixNano())).Read(b)
+		return b
+	}
+
+	upload := func(name string, data []byte) string {
+		req, _ := http.NewRequest(http.MethodPut, srv.URL+"/"+name, bytes.NewReader(data))
+		req.Header.Set("Authorization", "Bearer "+cfg.UploadSecret)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("upload %s: %v", name, err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != http.StatusCreated {
+			b, _ := io.ReadAll(res.Body)
+			t.Fatalf("upload %s status=%d body=%s", name, res.StatusCode, b)
+		}
+		var m map[string]interface{}
+		json.NewDecoder(res.Body).Decode(&m)
+		return m["id"].(string)
+	}
+
+	id1 := upload("one.bin", rndPayload(150*1024))
+	id1Path := filepath.Join(cfg.DataDir, id1)
+	if _, err := os.Stat(id1Path); err != nil {
+		t.Fatalf("first upload missing: %v", err)
+	}
+	id2 := upload("two.bin", rndPayload(150*1024))
+	_ = id2
+	// after second upload prune should run and remove oldest if size exceeded
+	// allow brief time for prune (synchronous, but FS latency on some systems)
+	time.Sleep(50 * time.Millisecond)
+	if _, err := os.Stat(id1Path); err == nil {
+		t.Fatalf("expected first upload pruned")
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -164,7 +166,22 @@ func (c *Config) routeRoot(w http.ResponseWriter, r *http.Request) {
 			if c.Debug {
 				fmt.Println("upload error:", err)
 			}
+		}
+		return
+	}
+	if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/f/") {
+		// /f/{id}/{name}
+		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/f/"), "/")
+		if len(parts) < 2 {
+			http.Error(w, "bad path", http.StatusBadRequest)
 			return
+		}
+		id := parts[0]
+		name := strings.Join(parts[1:], "/")
+		if err := c.handleDownload(w, r, id, name); err != nil {
+			if c.Debug {
+				fmt.Println("download error:", err)
+			}
 		}
 		return
 	}
@@ -231,13 +248,12 @@ func (c *Config) saveReader(w http.ResponseWriter, origName string, r io.Reader)
 		http.Error(w, "server error", http.StatusInternalServerError)
 		return err
 	}
-
 	var (
 		buf        = make([]byte, c.MaxChunk)
 		total      int64
 		chunkIndex int
+		hasher     = sha256.New()
 	)
-
 	for {
 		n, readErr := io.ReadFull(r, buf)
 		if readErr == io.ErrUnexpectedEOF || readErr == io.EOF {
@@ -252,6 +268,7 @@ func (c *Config) saveReader(w http.ResponseWriter, origName string, r io.Reader)
 				}
 				total += int64(n)
 				chunkIndex++
+				hasher.Write(buf[:n])
 			}
 			break
 		}
@@ -265,21 +282,25 @@ func (c *Config) saveReader(w http.ResponseWriter, origName string, r io.Reader)
 		}
 		total += int64(n)
 		chunkIndex++
+		hasher.Write(buf[:n])
 		if total > c.MaxFile {
 			http.Error(w, "file too large", http.StatusRequestEntityTooLarge)
 			return fmt.Errorf("exceeded max-file after chunk boundary")
 		}
 	}
-
-	meta := fmt.Sprintf("%s\n%d\n%d\n%s\n", name, total, chunkIndex, time.Now().UTC().Format(time.RFC3339))
+	checksum := hex.EncodeToString(hasher.Sum(nil))
+	meta := fmt.Sprintf("%s\n%d\n%d\n%s\n%s\n", name, total, chunkIndex, time.Now().UTC().Format(time.RFC3339), checksum)
 	if err := os.WriteFile(filepath.Join(dir, "meta"), []byte(meta), 0o644); err != nil {
 		http.Error(w, "server error", http.StatusInternalServerError)
 		return err
 	}
-
+	// prune if needed
+	if err := c.pruneIfNeeded(); err != nil && c.Debug {
+		fmt.Println("prune error:", err)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
-	_, _ = fmt.Fprintf(w, `{"id":"%s","name":"%s","size":%d,"chunks":%d}`, id, name, total, chunkIndex)
+	_, _ = fmt.Fprintf(w, `{"id":"%s","name":"%s","size":%d,"chunks":%d,"sha256":"%s"}`, id, name, total, chunkIndex, checksum)
 	return nil
 }
 
@@ -299,6 +320,87 @@ func (c *Config) writeChunk(dir string, idx int, data []byte) error {
 		return err
 	}
 	return gw.Close()
+}
+
+func (c *Config) handleDownload(w http.ResponseWriter, r *http.Request, id, name string) error {
+	dir := filepath.Join(c.DataDir, id)
+	metaPath := filepath.Join(dir, "meta")
+	b, err := os.ReadFile(metaPath)
+	if err != nil {
+		http.Error(w, "not found", http.StatusNotFound)
+		return err
+	}
+	scanner := bufio.NewScanner(strings.NewReader(string(b)))
+	var metaLines []string
+	for scanner.Scan() {
+		metaLines = append(metaLines, scanner.Text())
+	}
+	if len(metaLines) < 5 {
+		http.Error(w, "corrupt meta", http.StatusInternalServerError)
+		return fmt.Errorf("meta malformed")
+	}
+	storedName := metaLines[0]
+	totalSize, _ := strconv.ParseInt(metaLines[1], 10, 64)
+	checksum := metaLines[4]
+	if name != storedName {
+		http.Error(w, "name mismatch", http.StatusBadRequest)
+		return fmt.Errorf("name mismatch")
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", storedName))
+	w.Header().Set("X-Checksum-SHA256", checksum)
+	w.Header().Set("Content-Length", strconv.FormatInt(totalSize, 10))
+	return reassembleFile(dir, w)
+}
+
+func (c *Config) pruneIfNeeded() error {
+	if c.MaxTotal <= 0 {
+		return nil
+	}
+	var total int64
+	type entry struct {
+		id   string
+		mod  time.Time
+		size int64
+	}
+	var entries []entry
+	dirs, err := os.ReadDir(c.DataDir)
+	if err != nil {
+		return err
+	}
+	for _, d := range dirs {
+		if !d.IsDir() {
+			continue
+		}
+		id := d.Name()
+		dirPath := filepath.Join(c.DataDir, id)
+		var dirSize int64
+		filepath.Walk(dirPath, func(p string, info os.FileInfo, err error) error {
+			if err == nil && !info.IsDir() {
+				dirSize += info.Size()
+			}
+			return nil
+		})
+		total += dirSize
+		fi, err := os.Stat(filepath.Join(dirPath, "meta"))
+		mod := time.Now()
+		if err == nil {
+			mod = fi.ModTime()
+		}
+		entries = append(entries, entry{id, mod, dirSize})
+	}
+	if total <= c.MaxTotal {
+		return nil
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].mod.Before(entries[j].mod) })
+	for _, e := range entries {
+		if total <= c.MaxTotal {
+			break
+		}
+		os.RemoveAll(filepath.Join(c.DataDir, e.id))
+		total -= e.size
+	}
+	return nil
 }
 
 func withSecurityHeaders(next http.Handler) http.Handler {
